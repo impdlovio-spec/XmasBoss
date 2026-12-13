@@ -1,0 +1,337 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- Координаты и параметры
+local FIRST_POS = Vector3.new(-126.04707336425781, 7.589838027954102, 408.89300537109375)
+local SECOND_POS = Vector3.new(-20294.884765625, 480.02191162109375, -16684.361328125)
+local BOSS_NAME = "NORTH STAR TITAN"
+local HEIGHT_OFFSET = 100
+local BOSS_LOW_HEIGHT = 20
+
+local isRunning = false
+local lockConnection = nil
+
+-- Удаляем старую копию меню, если скрипт запускается повторно
+local guiParent = (gethui and gethui()) or CoreGui
+local oldGui = guiParent:FindFirstChild("CrissmasBossImpDlovioGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- Создание GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CrissmasBossImpDlovioGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = guiParent
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 270, 0, 112)
+mainFrame.Position = UDim2.new(0.5, -135, 0.35, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 33)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(65, 130, 220)
+mainStroke.Thickness = 1.5
+mainStroke.Parent = mainFrame
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Name = "Title"
+titleLabel.Size = UDim2.new(1, -20, 0, 34)
+titleLabel.Position = UDim2.new(0, 10, 0, 8)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "Crissmas Boss ImpDlovio"
+titleLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 16
+titleLabel.Parent = mainFrame
+
+local toggleButton = Instance.new("TextButton")
+toggleButton.Name = "ToggleButton"
+toggleButton.Size = UDim2.new(1, -30, 0, 44)
+toggleButton.Position = UDim2.new(0, 15, 0, 50)
+toggleButton.BackgroundColor3 = Color3.fromRGB(200, 55, 65)
+toggleButton.Text = "ВЫКЛЮЧЕНО (Нажми для старта)"
+toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleButton.Font = Enum.Font.GothamBold
+toggleButton.TextSize = 14
+toggleButton.AutoButtonColor = true
+toggleButton.Parent = mainFrame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 8)
+btnCorner.Parent = toggleButton
+
+-- Вспомогательные функции
+local function getCharacter()
+	return player.Character or player.CharacterAdded:Wait()
+end
+
+local function resetVelocities(hrp)
+	if hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+-- Берет кулаки (Tool) в руки персонажа
+local function equipFists()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if not char or not hum then return end
+
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			local n = string.lower(item.Name)
+			if string.find(n, "punch", 1, true) or string.find(n, "fist", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "кулак", 1, true) then
+				return
+			end
+		end
+	end
+
+	if not backpack then return end
+
+	local chosenTool = nil
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			local n = string.lower(item.Name)
+			if string.find(n, "punch", 1, true) or string.find(n, "fist", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "hand", 1, true) or string.find(n, "кулак", 1, true) then
+				chosenTool = item
+				break
+			end
+		end
+	end
+
+	if not chosenTool then
+		chosenTool = backpack:FindFirstChildOfClass("Tool")
+	end
+
+	if chosenTool then
+		pcall(function()
+			hum:EquipTool(chosenTool)
+		end)
+	end
+end
+
+local function holdCharacterSafely(anchorState)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+	if hrp then
+		resetVelocities(hrp)
+		hrp.Anchored = anchorState
+	end
+
+	if hum and not anchorState then
+		hum.PlatformStand = false
+		pcall(function()
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+end
+
+local function stopBossLock()
+	if lockConnection then
+		lockConnection:Disconnect()
+		lockConnection = nil
+	end
+
+	-- Фиксируем персонажа, чтобы он не провалился под карту при падении/исчезновении босса
+	holdCharacterSafely(true)
+end
+
+local function isBossBelowThreshold(bossModel, bossHead, bossHum)
+	if not bossModel or not bossModel.Parent or not bossHead or not bossHead.Parent then
+		return true
+	end
+	if bossHum and bossHum.Health <= 0 then
+		return true
+	end
+	if bossHead.Position.Y < BOSS_LOW_HEIGHT then
+		return true
+	end
+	return false
+end
+
+-- Следует за головой босса вертикально над ней на высоте 100 и смотрит вниз без рывков
+local function startVerticalBossLock(bossModel, bossHead, bossHum)
+	stopBossLock()
+
+	local char = getCharacter()
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp then return end
+
+	hrp.Anchored = false
+
+	lockConnection = RunService.Heartbeat:Connect(function()
+		if not isRunning or isBossBelowThreshold(bossModel, bossHead, bossHum) then
+			stopBossLock()
+			return
+		end
+
+		local curChar = player.Character
+		local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+		if not curHrp or not curHum then return end
+
+		curHrp.Anchored = false
+		curHum.PlatformStand = false
+		resetVelocities(curHrp)
+
+		-- Высота +100 над головой босса, взгляд строго вниз и вертикальное положение
+		local targetPos = bossHead.Position + Vector3.new(0, HEIGHT_OFFSET, 0)
+		local lookDownPoint = targetPos - Vector3.new(0, 10, 0)
+		curHrp.CFrame = CFrame.lookAt(targetPos, lookDownPoint)
+	end)
+end
+
+local function teleportTo(pos)
+	stopBossLock()
+	local char = getCharacter()
+	local hrp = char:WaitForChild("HumanoidRootPart", 5)
+	if hrp then
+		hrp.Anchored = false
+		resetVelocities(hrp)
+		char:PivotTo(CFrame.new(pos + Vector3.new(0, 4, 0)))
+		resetVelocities(hrp)
+	end
+end
+
+local function enterChristmasGymOnce()
+	teleportTo(FIRST_POS)
+	task.wait(0.5)
+	if not isRunning then return end
+
+	local areaCircles = workspace:FindFirstChild("areaCircles")
+	local targetCircle = areaCircles and areaCircles:FindFirstChild("christmasGymCircle")
+	local rEvents = ReplicatedStorage:FindFirstChild("rEvents")
+	local travelRemote = rEvents and rEvents:FindFirstChild("areaTravelRemote")
+
+	if targetCircle and travelRemote then
+		travelRemote:InvokeServer("travelToArea", targetCircle)
+	end
+
+	task.wait(2)
+end
+
+local function pressKeyE()
+	VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+	task.wait(0.08)
+	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end
+
+local function findBossAndHead()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and string.find(string.upper(obj.Name), BOSS_NAME, 1, true) then
+			local head = obj:FindFirstChild("Head") or obj:FindFirstChildWhichIsA("BasePart")
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			if head and (not hum or hum.Health > 0) then
+				return obj, head, hum
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+-- Основной рабочий цикл
+local function runFarmLoop()
+	-- Вход в локацию выполняется только один раз при включении
+	enterChristmasGymOnce()
+	if not isRunning then
+		holdCharacterSafely(false)
+		return
+	end
+
+	while isRunning do
+		-- Поиск босса, вертикальное следование на высоте 100, кулаки и атака
+		local bossModel, bossHead, bossHum
+		local timeout = os.clock() + 15
+		repeat
+			if not isRunning then break end
+			bossModel, bossHead, bossHum = findBossAndHead()
+			if not bossHead then
+				task.wait(0.3)
+			end
+		until bossHead or os.clock() > timeout
+
+		if not isRunning then break end
+
+		if bossHead then
+			equipFists()
+			startVerticalBossLock(bossModel, bossHead, bossHum)
+
+			while isRunning and not isBossBelowThreshold(bossModel, bossHead, bossHum) do
+				equipFists()
+
+				local muscleEvent = player:FindFirstChild("muscleEvent")
+				if muscleEvent then
+					muscleEvent:FireServer("punch", "rightHand")
+				end
+
+				task.wait(0.05)
+			end
+
+			stopBossLock()
+		else
+			holdCharacterSafely(false)
+			task.wait(1)
+			continue
+		end
+
+		if not isRunning then break end
+
+		-- Сразу телепортируемся на вторые координаты и нажимаем E 3 раза
+		teleportTo(SECOND_POS)
+		task.wait(0.25)
+
+		for _ = 1, 3 do
+			if not isRunning then break end
+			pressKeyE()
+			task.wait(0.2)
+		end
+
+		holdCharacterSafely(false)
+		task.wait(1)
+	end
+
+	if lockConnection then
+		lockConnection:Disconnect()
+		lockConnection = nil
+	end
+	holdCharacterSafely(false)
+end
+
+-- Обработка нажатия кнопки Вкл/Выкл
+toggleButton.MouseButton1Click:Connect(function()
+	isRunning = not isRunning
+
+	if isRunning then
+		toggleButton.BackgroundColor3 = Color3.fromRGB(45, 175, 95)
+		toggleButton.Text = "ВКЛЮЧЕНО (Нажми для стопа)"
+		task.spawn(runFarmLoop)
+	else
+		if lockConnection then
+			lockConnection:Disconnect()
+			lockConnection = nil
+		end
+		holdCharacterSafely(false)
+		toggleButton.BackgroundColor3 = Color3.fromRGB(200, 55, 65)
+		toggleButton.Text = "ВЫКЛЮЧЕНО (Нажми для старта)"
+	end
+end)
