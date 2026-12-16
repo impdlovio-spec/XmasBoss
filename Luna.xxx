@@ -6,24 +6,165 @@ local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
 
--- Координаты и параметры
 local FIRST_POS = Vector3.new(-126.04707336425781, 7.589838027954102, 408.89300537109375)
-local SECOND_POS = Vector3.new(-20294.884765625, 480.02191162109375, -16684.361328125)
+local SECOND_POS = Vector3.new(-20333.990234375, 590.1224975585938, -16561.49609375)
 local BOSS_NAME = "NORTH STAR TITAN"
 local HEIGHT_OFFSET = 100
 local BOSS_LOW_HEIGHT = 20
+local PUNCH_INTERVAL = 0.08
 
 local isRunning = false
+local runSessionId = 0
 local lockConnection = nil
+local backpackConn = nil
 
--- Удаляем старую копию меню, если скрипт запускается повторно
+local cachedChar = player.Character
+local cachedHum = cachedChar and cachedChar:FindFirstChildOfClass("Humanoid")
+local cachedHrp = cachedChar and cachedChar:FindFirstChild("HumanoidRootPart")
+local cachedBackpack = player:FindFirstChildOfClass("Backpack")
+local cachedMuscleEvent = player:FindFirstChild("muscleEvent")
+local cachedEquippedTool = nil
+local cachedBoss = {
+	model = nil,
+	head = nil,
+	hum = nil,
+}
+
+local function isPunchToolName(name)
+	local n = string.lower(name)
+	return string.find(n, "punch", 1, true) ~= nil
+		or string.find(n, "fist", 1, true) ~= nil
+		or string.find(n, "glove", 1, true) ~= nil
+		or string.find(n, "hand", 1, true) ~= nil
+		or string.find(n, "кулак", 1, true) ~= nil
+end
+
+local function isNonPunchToolName(name)
+	local n = string.lower(name)
+	return string.find(n, "weight", 1, true) ~= nil
+		or string.find(n, "dumbbell", 1, true) ~= nil
+		or string.find(n, "barbell", 1, true) ~= nil
+		or string.find(n, "гантел", 1, true) ~= nil
+		or string.find(n, "штанга", 1, true) ~= nil
+		or string.find(n, "bench", 1, true) ~= nil
+end
+
+local function ensureCharacterReady()
+	if not cachedChar or not cachedChar.Parent then
+		cachedChar = player.Character or player.CharacterAdded:Wait()
+		cachedHum = cachedChar and cachedChar:FindFirstChildOfClass("Humanoid")
+		cachedHrp = cachedChar and cachedChar:FindFirstChild("HumanoidRootPart")
+		cachedEquippedTool = nil
+	end
+	if not cachedHrp or not cachedHrp.Parent then
+		cachedHrp = cachedChar and cachedChar:WaitForChild("HumanoidRootPart", 5)
+	end
+	if not cachedHum or not cachedHum.Parent then
+		cachedHum = cachedChar and cachedChar:FindFirstChildOfClass("Humanoid")
+	end
+	return cachedChar, cachedHum, cachedHrp
+end
+
+local function equipFists(forceCheck)
+	local char, hum = ensureCharacterReady()
+	if not char or not hum or hum.Health <= 0 then return end
+
+	if not forceCheck and cachedEquippedTool and cachedEquippedTool.Parent == char then
+		return
+	end
+
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") and isPunchToolName(item.Name) then
+			cachedEquippedTool = item
+			return
+		end
+	end
+
+	local backpack = cachedBackpack or player:FindFirstChildOfClass("Backpack")
+	cachedBackpack = backpack
+	if not backpack then return end
+
+	local chosenTool = nil
+	local fallbackTool = nil
+
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			if isPunchToolName(item.Name) then
+				chosenTool = item
+				break
+			elseif not fallbackTool and not isNonPunchToolName(item.Name) then
+				fallbackTool = item
+			end
+		end
+	end
+
+	local targetTool = chosenTool or fallbackTool
+	if targetTool then
+		pcall(function()
+			hum:EquipTool(targetTool)
+			cachedEquippedTool = targetTool
+		end)
+	end
+end
+
+local function bindBackpackWatcher(backpack)
+	if backpackConn then
+		backpackConn:Disconnect()
+		backpackConn = nil
+	end
+	if not backpack then return end
+
+	backpackConn = backpack.ChildAdded:Connect(function(child)
+		if isRunning and child:IsA("Tool") and isPunchToolName(child.Name) then
+			task.defer(function()
+				equipFists(true)
+			end)
+		end
+	end)
+end
+
+local function refreshPlayerCache(char)
+	cachedChar = char or player.Character
+	cachedHum = cachedChar and cachedChar:FindFirstChildOfClass("Humanoid")
+	cachedHrp = cachedChar and cachedChar:FindFirstChild("HumanoidRootPart")
+	cachedBackpack = cachedBackpack or player:FindFirstChildOfClass("Backpack")
+	cachedMuscleEvent = cachedMuscleEvent or player:FindFirstChild("muscleEvent")
+	cachedEquippedTool = nil
+
+	if cachedBackpack then
+		bindBackpackWatcher(cachedBackpack)
+	end
+
+	if isRunning and cachedChar then
+		task.defer(function()
+			equipFists(true)
+		end)
+	end
+end
+
+if cachedBackpack then
+	bindBackpackWatcher(cachedBackpack)
+end
+
+player.CharacterAdded:Connect(function(char)
+	refreshPlayerCache(char)
+end)
+
+player.ChildAdded:Connect(function(child)
+	if child.Name == "muscleEvent" then
+		cachedMuscleEvent = child
+	elseif child:IsA("Backpack") then
+		cachedBackpack = child
+		bindBackpackWatcher(child)
+	end
+end)
+
 local guiParent = (gethui and gethui()) or CoreGui
 local oldGui = guiParent:FindFirstChild("CrissmasBossImpDlovioGui")
 if oldGui then
 	oldGui:Destroy()
 end
 
--- Создание GUI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "CrissmasBossImpDlovioGui"
 screenGui.ResetOnSpawn = false
@@ -75,70 +216,26 @@ local btnCorner = Instance.new("UICorner")
 btnCorner.CornerRadius = UDim.new(0, 8)
 btnCorner.Parent = toggleButton
 
--- Вспомогательные функции
-local function getCharacter()
-	return player.Character or player.CharacterAdded:Wait()
-end
-
 local function resetVelocities(hrp)
-	if hrp then
+	if hrp and (hrp.AssemblyLinearVelocity ~= Vector3.zero or hrp.AssemblyAngularVelocity ~= Vector3.zero) then
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end
 end
 
--- Берет кулаки (Tool) в руки персонажа
-local function equipFists()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local backpack = player:FindFirstChildOfClass("Backpack")
-	if not char or not hum then return end
-
-	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") then
-			local n = string.lower(item.Name)
-			if string.find(n, "punch", 1, true) or string.find(n, "fist", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "кулак", 1, true) then
-				return
-			end
-		end
-	end
-
-	if not backpack then return end
-
-	local chosenTool = nil
-	for _, item in ipairs(backpack:GetChildren()) do
-		if item:IsA("Tool") then
-			local n = string.lower(item.Name)
-			if string.find(n, "punch", 1, true) or string.find(n, "fist", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "hand", 1, true) or string.find(n, "кулак", 1, true) then
-				chosenTool = item
-				break
-			end
-		end
-	end
-
-	if not chosenTool then
-		chosenTool = backpack:FindFirstChildOfClass("Tool")
-	end
-
-	if chosenTool then
-		pcall(function()
-			hum:EquipTool(chosenTool)
-		end)
-	end
-end
-
 local function holdCharacterSafely(anchorState)
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-
+	local _, hum, hrp = ensureCharacterReady()
 	if hrp then
 		resetVelocities(hrp)
-		hrp.Anchored = anchorState
+		if hrp.Anchored ~= anchorState then
+			hrp.Anchored = anchorState
+		end
 	end
 
 	if hum and not anchorState then
-		hum.PlatformStand = false
+		if hum.PlatformStand then
+			hum.PlatformStand = false
+		end
 		pcall(function()
 			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 		end)
@@ -151,61 +248,66 @@ local function stopBossLock()
 		lockConnection = nil
 	end
 
-	-- Фиксируем персонажа, чтобы он не провалился под карту при падении/исчезновении босса
 	holdCharacterSafely(true)
 end
 
-local function isBossBelowThreshold(bossModel, bossHead, bossHum)
+local function isValidBoss(bossModel, bossHead, bossHum)
 	if not bossModel or not bossModel.Parent or not bossHead or not bossHead.Parent then
-		return true
+		return false
 	end
 	if bossHum and bossHum.Health <= 0 then
-		return true
+		return false
 	end
 	if bossHead.Position.Y < BOSS_LOW_HEIGHT then
-		return true
+		return false
 	end
-	return false
+	return true
 end
 
--- Следует за головой босса вертикально над ней на высоте 100 и смотрит вниз без рывков
-local function startVerticalBossLock(bossModel, bossHead, bossHum)
+local function isBossBelowThreshold(bossModel, bossHead, bossHum)
+	return not isValidBoss(bossModel, bossHead, bossHum)
+end
+
+local function startVerticalBossLock(bossModel, bossHead, bossHum, sessionId)
 	stopBossLock()
 
-	local char = getCharacter()
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local _, hum, hrp = ensureCharacterReady()
 	if not hum or not hrp then return end
 
 	hrp.Anchored = false
+	local heightVec = Vector3.new(0, HEIGHT_OFFSET, 0)
+	local downVec = Vector3.new(0, 10, 0)
 
 	lockConnection = RunService.Heartbeat:Connect(function()
-		if not isRunning or isBossBelowThreshold(bossModel, bossHead, bossHum) then
+		if not isRunning or runSessionId ~= sessionId or isBossBelowThreshold(bossModel, bossHead, bossHum) then
 			stopBossLock()
 			return
 		end
 
-		local curChar = player.Character
-		local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
-		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-		if not curHrp or not curHum then return end
+		local curHrp = cachedHrp
+		local curHum = cachedHum
+		if not curHrp or not curHrp.Parent or not curHum or not curHum.Parent then
+			_, curHum, curHrp = ensureCharacterReady()
+			if not curHrp or not curHum then return end
+		end
 
-		curHrp.Anchored = false
-		curHum.PlatformStand = false
+		if curHrp.Anchored then
+			curHrp.Anchored = false
+		end
+		if curHum.PlatformStand then
+			curHum.PlatformStand = false
+		end
 		resetVelocities(curHrp)
 
-		-- Высота +100 над головой босса, взгляд строго вниз и вертикальное положение
-		local targetPos = bossHead.Position + Vector3.new(0, HEIGHT_OFFSET, 0)
-		local lookDownPoint = targetPos - Vector3.new(0, 10, 0)
-		curHrp.CFrame = CFrame.lookAt(targetPos, lookDownPoint)
+		local targetPos = bossHead.Position + heightVec
+		curHrp.CFrame = CFrame.lookAt(targetPos, targetPos - downVec)
 	end)
 end
 
 local function teleportTo(pos)
 	stopBossLock()
-	local char = getCharacter()
-	local hrp = char:WaitForChild("HumanoidRootPart", 5)
-	if hrp then
+	local char, _, hrp = ensureCharacterReady()
+	if char and hrp then
 		hrp.Anchored = false
 		resetVelocities(hrp)
 		char:PivotTo(CFrame.new(pos + Vector3.new(0, 4, 0)))
@@ -213,10 +315,11 @@ local function teleportTo(pos)
 	end
 end
 
-local function enterChristmasGymOnce()
+local function enterChristmasGymOnce(sessionId)
 	teleportTo(FIRST_POS)
+	equipFists(true)
 	task.wait(0.5)
-	if not isRunning then return end
+	if not isRunning or runSessionId ~= sessionId then return end
 
 	local areaCircles = workspace:FindFirstChild("areaCircles")
 	local targetCircle = areaCircles and areaCircles:FindFirstChild("christmasGymCircle")
@@ -224,67 +327,107 @@ local function enterChristmasGymOnce()
 	local travelRemote = rEvents and rEvents:FindFirstChild("areaTravelRemote")
 
 	if targetCircle and travelRemote then
-		travelRemote:InvokeServer("travelToArea", targetCircle)
+		pcall(function()
+			travelRemote:InvokeServer("travelToArea", targetCircle)
+		end)
 	end
 
-	task.wait(2)
+	task.wait(1.6)
+	equipFists(true)
 end
 
 local function pressKeyE()
 	VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-	task.wait(0.08)
+	task.wait(0.06)
 	VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 end
 
-local function findBossAndHead()
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("Model") and string.find(string.upper(obj.Name), BOSS_NAME, 1, true) then
-			local head = obj:FindFirstChild("Head") or obj:FindFirstChildWhichIsA("BasePart")
-			local hum = obj:FindFirstChildOfClass("Humanoid")
-			if head and (not hum or hum.Health > 0) then
-				return obj, head, hum
-			end
+local function inspectBossCandidate(obj)
+	if not obj:IsA("Model") then return nil, nil, nil end
+	if string.find(string.upper(obj.Name), BOSS_NAME, 1, true) then
+		local head = obj:FindFirstChild("Head") or obj:FindFirstChildWhichIsA("BasePart")
+		local hum = obj:FindFirstChildOfClass("Humanoid")
+		if head and (not hum or hum.Health > 0) and head.Position.Y >= BOSS_LOW_HEIGHT then
+			return obj, head, hum
 		end
 	end
 	return nil, nil, nil
 end
 
--- Основной рабочий цикл
-local function runFarmLoop()
-	-- Вход в локацию выполняется только один раз при включении
-	enterChristmasGymOnce()
-	if not isRunning then
+local function findBossAndHead()
+	if isValidBoss(cachedBoss.model, cachedBoss.head, cachedBoss.hum) then
+		return cachedBoss.model, cachedBoss.head, cachedBoss.hum
+	end
+
+	local roots = { workspace }
+	for _, folderName in ipairs({ "Bosses", "Enemies", "NPCs", "Living", "Monsters", "Mobs" }) do
+		local sub = workspace:FindFirstChild(folderName)
+		if sub then
+			table.insert(roots, sub)
+		end
+	end
+
+	for _, root in ipairs(roots) do
+		for _, obj in ipairs(root:GetChildren()) do
+			local model, head, hum = inspectBossCandidate(obj)
+			if model then
+				cachedBoss.model, cachedBoss.head, cachedBoss.hum = model, head, hum
+				return model, head, hum
+			end
+		end
+	end
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		local model, head, hum = inspectBossCandidate(obj)
+		if model then
+			cachedBoss.model, cachedBoss.head, cachedBoss.hum = model, head, hum
+			return model, head, hum
+		end
+	end
+
+	cachedBoss.model, cachedBoss.head, cachedBoss.hum = nil, nil, nil
+	return nil, nil, nil
+end
+
+local function runFarmLoop(sessionId)
+	equipFists(true)
+
+	enterChristmasGymOnce(sessionId)
+	if not isRunning or runSessionId ~= sessionId then
 		holdCharacterSafely(false)
 		return
 	end
 
-	while isRunning do
-		-- Поиск босса, вертикальное следование на высоте 100, кулаки и атака
+	while isRunning and runSessionId == sessionId do
+		equipFists(true)
+
 		local bossModel, bossHead, bossHum
 		local timeout = os.clock() + 15
 		repeat
-			if not isRunning then break end
+			if not isRunning or runSessionId ~= sessionId then break end
+			equipFists(false)
 			bossModel, bossHead, bossHum = findBossAndHead()
 			if not bossHead then
-				task.wait(0.3)
+				task.wait(0.4)
 			end
 		until bossHead or os.clock() > timeout
 
-		if not isRunning then break end
+		if not isRunning or runSessionId ~= sessionId then break end
 
 		if bossHead then
-			equipFists()
-			startVerticalBossLock(bossModel, bossHead, bossHum)
+			equipFists(true)
+			startVerticalBossLock(bossModel, bossHead, bossHum, sessionId)
 
-			while isRunning and not isBossBelowThreshold(bossModel, bossHead, bossHum) do
-				equipFists()
+			while isRunning and runSessionId == sessionId and not isBossBelowThreshold(bossModel, bossHead, bossHum) do
+				equipFists(false)
 
-				local muscleEvent = player:FindFirstChild("muscleEvent")
+				local muscleEvent = cachedMuscleEvent or player:FindFirstChild("muscleEvent")
+				cachedMuscleEvent = muscleEvent
 				if muscleEvent then
 					muscleEvent:FireServer("punch", "rightHand")
 				end
 
-				task.wait(0.05)
+				task.wait(PUNCH_INTERVAL)
 			end
 
 			stopBossLock()
@@ -294,38 +437,44 @@ local function runFarmLoop()
 			continue
 		end
 
-		if not isRunning then break end
+		if not isRunning or runSessionId ~= sessionId then break end
 
-		-- Сразу телепортируемся на вторые координаты и нажимаем E 3 раза
 		teleportTo(SECOND_POS)
 		task.wait(0.25)
 
 		for _ = 1, 3 do
-			if not isRunning then break end
+			if not isRunning or runSessionId ~= sessionId then break end
 			pressKeyE()
-			task.wait(0.2)
+			task.wait(0.18)
 		end
 
 		holdCharacterSafely(false)
-		task.wait(1)
+		task.wait(0.8)
 	end
 
-	if lockConnection then
-		lockConnection:Disconnect()
-		lockConnection = nil
+	if runSessionId == sessionId then
+		if lockConnection then
+			lockConnection:Disconnect()
+			lockConnection = nil
+		end
+		holdCharacterSafely(false)
 	end
-	holdCharacterSafely(false)
 end
 
--- Обработка нажатия кнопки Вкл/Выкл
 toggleButton.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
 
 	if isRunning then
+		runSessionId += 1
+		local currentSession = runSessionId
 		toggleButton.BackgroundColor3 = Color3.fromRGB(45, 175, 95)
 		toggleButton.Text = "ВКЛЮЧЕНО (Нажми для стопа)"
-		task.spawn(runFarmLoop)
+		equipFists(true)
+		task.spawn(function()
+			runFarmLoop(currentSession)
+		end)
 	else
+		runSessionId += 1
 		if lockConnection then
 			lockConnection:Disconnect()
 			lockConnection = nil
